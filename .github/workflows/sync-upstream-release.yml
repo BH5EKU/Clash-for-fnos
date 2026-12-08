@@ -1,7 +1,6 @@
 name: Sync upstream Release
 on:
-  schedule:
-    - cron: '33 3 * * *'→ Runs at 03:33
+
 
   workflow_dispatch:
 permissions:
@@ -34,40 +33,3 @@ jobs:
         run: |
           if gh release view "$TAG" --repo "$FORK" >/dev/null 2>&1; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
       - if: steps.check.outputs.exists != 'true'
-        env:
-          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
-          TAG: ${{steps.up.outputs.tag }}
-        run: |
-          set -euo pipefail
-          git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag "$TAG" && git push origin "refs/tags/$TAG"
-
-      - if: steps.check.outputs.exists != 'true'
-        env:
-          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          mkdir -p assets
-          jq -r ".assets[] | [.name,.digest,.url] | @tsv" up.json |
-          while IFS=\t read -r n d u; do
-            case "$n" in *.fpk) ;; *) continue ;; esac
-            curl -fL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$u" -o "assets/$n"
-            a=sha256:$(sha256sum "assets/$n" | cut -d" " -f1)
-            [ -z "$d" ] || [ "$d" = "$a" ] || { echo "sha mismatch $n"; exit 1; }
-          done
-          ls -lh assets
-      - if: steps.check.outputs.exists != 'true'
-        env:
-          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
-          TAG: ${{steps.up.outputs.tag }}
-          NAME: ${{steps.up.outputs.name }}
-        run: |
-          set -euo pipefail
-          jq -r .body up.json > notes.md
-          gh release create "$TAG" assets/*.fpk --repo "$FORK" --title "$NAME" --notes-file notes.md
-      - if: always()
-        env:
-          TAG: ${{steps.up.outputs.tag }}
-        run: echo "Synced $TAG from $UP to $FORK" >> "$GITHUB_STEP_SUMMARY"
