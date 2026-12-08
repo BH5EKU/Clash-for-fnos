@@ -1,0 +1,11 @@
+name: Auto build from Clash-Manager
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '43 3 * * *'
+permissions:
+  contents: write
+jobs:
+  build:
+    uses: ./.github/workflows/auto-build-impl.yml
+    secrets: inherit
