@@ -1,58 +1,73 @@
-          mkdir -p release-assets
-          jq -r '.assets[] | [.name, .digest, .url] | @tsv' upstream-release.json |
-          while IFS=\t read -r name digest url; do
-            case "$name" in
-              *.fpk) ;;
-              *) continue ;;
-            esac
-            echo "Downloading $name"
-            curl -fL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$url" -o "release-assets/$name"
-            actual="sha256:$(sha256sum "release-assets/$name" | awk '{print $1}')"
-            if [ -n "${digest:-}" ] && [ "$digest" != "$actual" ]; then
-              echo "ERROR: sha256 mismatch for $name: upstream=$actual expected=$digest"
-              exit 1
-            fi
-            echo "Verified $name $actual"
-          done
-          count=$(find release-assets -maxdepth 1 -type f -name '*.fpk' | wc -l)
-          [ "$count" -ge 1 ] || { echo "ERROR: no .fpk assets downloaded"; exit 1; }
-          echo "Downloaded $count fpk assets."
-          ls -lh release-assets
+name: Sync upstream Release
+on:
+  schedule:
+    - cron: '33 3 * * *'→ Runs at 03:33
 
-
-      - name: Create fork release
-        if: steps.check.outputs.exists != 'true'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: sync-upstream-release
+  cancel-in-progress: false
+env:
+  UP: chenpingonline/Clash-for-fnos
+  FORK: BH5EKU/Clash-for-fnos
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: up
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.upstream.outputs.tag }}
-          NAME: ${{ steps.upstream.outputs.name }}
+          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          NOTES=$(jq -r '.body // ""' upstream-release.json)
-          {
-            echo "Automatically synced from $UPSTREAM_REPO release $TAG."
-            echo
-            echo "$NOTES"
-          } > release-notes.md
-          gh release create "$TAG" release-assets/*.fpk \
-            --repo "$FORK_REPO" \
-            --title "$NAME" \
-            --notes-file release-notes.md
-          echo "Created release $TAG in $FORK_REPO."
-
-
-      - name: Summary
-        if: always()
+          gh release view --repo "$UP" --json tagName,name,body,assets > up.json
+          echo "tag=$(jq -r .tagName up.json)" >> "$GITHUB_OUTPUT"
+          echo "name=$(jq -r .name up.json)" >> "$GITHUB_OUTPUT"
+      - id: check
         env:
-          TAG: ${{ steps.upstream.outputs.tag }}
-          EXISTS: ${{ steps.check.outputs.exists }}
+          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
+          TAG: ${{steps.up.outputs.tag }}
         run: |
-          {
-            echo "## Upstream release sync"
-            echo
-            echo "- Upstream: `$UPSTREAM_REPO`"
-            echo "- Fork: `$FORK_REPO`"
-            echo "- Tag: `${TAG:-n/a}`"
-            echo "- Release existed before run: `${EXISTS:-n/a}`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          if gh release view "$TAG" --repo "$FORK" >/dev/null 2>&1; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
+          TAG: ${{steps.up.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG" && git push origin "refs/tags/$TAG"
 
+      - if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          jq -r ".assets[] | [.name,.digest,.url] | @tsv" up.json |
+          while IFS=\t read -r n d u; do
+            case "$n" in *.fpk) ;; *) continue ;; esac
+            curl -fL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$u" -o "assets/$n"
+            a=sha256:$(sha256sum "assets/$n" | cut -d" " -f1)
+            [ -z "$d" ] || [ "$d" = "$a" ] || { echo "sha mismatch $n"; exit 1; }
+          done
+          ls -lh assets
+      - if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{secrets.GITHUB_TOKEN }}
+          TAG: ${{steps.up.outputs.tag }}
+          NAME: ${{steps.up.outputs.name }}
+        run: |
+          set -euo pipefail
+          jq -r .body up.json > notes.md
+          gh release create "$TAG" assets/*.fpk --repo "$FORK" --title "$NAME" --notes-file notes.md
+      - if: always()
+        env:
+          TAG: ${{steps.up.outputs.tag }}
+        run: echo "Synced $TAG from $UP to $FORK" >> "$GITHUB_STEP_SUMMARY"
