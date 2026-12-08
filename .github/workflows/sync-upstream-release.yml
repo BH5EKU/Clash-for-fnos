@@ -1,0 +1,58 @@
+          mkdir -p release-assets
+          jq -r '.assets[] | [.name, .digest, .url] | @tsv' upstream-release.json |
+          while IFS=\t read -r name digest url; do
+            case "$name" in
+              *.fpk) ;;
+              *) continue ;;
+            esac
+            echo "Downloading $name"
+            curl -fL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$url" -o "release-assets/$name"
+            actual="sha256:$(sha256sum "release-assets/$name" | awk '{print $1}')"
+            if [ -n "${digest:-}" ] && [ "$digest" != "$actual" ]; then
+              echo "ERROR: sha256 mismatch for $name: upstream=$actual expected=$digest"
+              exit 1
+            fi
+            echo "Verified $name $actual"
+          done
+          count=$(find release-assets -maxdepth 1 -type f -name '*.fpk' | wc -l)
+          [ "$count" -ge 1 ] || { echo "ERROR: no .fpk assets downloaded"; exit 1; }
+          echo "Downloaded $count fpk assets."
+          ls -lh release-assets
+
+
+      - name: Create fork release
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          NAME: ${{ steps.upstream.outputs.name }}
+        run: |
+          set -euo pipefail
+          NOTES=$(jq -r '.body // ""' upstream-release.json)
+          {
+            echo "Automatically synced from $UPSTREAM_REPO release $TAG."
+            echo
+            echo "$NOTES"
+          } > release-notes.md
+          gh release create "$TAG" release-assets/*.fpk \
+            --repo "$FORK_REPO" \
+            --title "$NAME" \
+            --notes-file release-notes.md
+          echo "Created release $TAG in $FORK_REPO."
+
+
+      - name: Summary
+        if: always()
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+          EXISTS: ${{ steps.check.outputs.exists }}
+        run: |
+          {
+            echo "## Upstream release sync"
+            echo
+            echo "- Upstream: `$UPSTREAM_REPO`"
+            echo "- Fork: `$FORK_REPO`"
+            echo "- Tag: `${TAG:-n/a}`"
+            echo "- Release existed before run: `${EXISTS:-n/a}`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
